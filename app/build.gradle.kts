@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.jetbrains.kotlin.android)
@@ -8,22 +10,26 @@ android {
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.mobilerun.portal"
+        applicationId = "com.genfarmer.llmagent"
         minSdk = 26
         targetSdk = 34
         versionCode = (project.findProperty("versionCode") as String).toInt()
         versionName = project.findProperty("versionName") as String
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        setProperty("archivesBaseName", "$applicationId-$versionName")
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
+        setProperty("archivesBaseName", "GenAgent-$versionName")
 
-        val updateFeedUrl =
-            (project.findProperty("updateFeedUrl") as String?)
-                ?: "https://github.com/droidrun/mobilerun-portal/releases/latest/download/latest.json"
+        val updateApi =
+            (project.findProperty("updateApi") as String?)
+                ?: "https://signal-api.genplay.io/apk/latest?package=$applicationId"
+        buildConfigField("String", "UPDATE_API", "\"$updateApi\"")
         buildConfigField(
-            "String",
-            "UPDATE_FEED_URL",
-            "\"${updateFeedUrl.replace("\\", "\\\\").replace("\"", "\\\"")}\"",
+            "int",
+            "UPDATE_INTERVAL_MINUTES",
+            (project.findProperty("updateIntervalMinutes") as String?) ?: "60",
         )
     }
 
@@ -34,10 +40,15 @@ android {
 
     signingConfigs {
         create("release") {
-            storeFile = file(System.getenv("DROIDRUN_KEYSTORE_PATH") ?: "/dev/null")
-            storePassword = System.getenv("DROIDRUN_KEYSTORE_PASSWORD")
-            keyAlias = System.getenv("DROIDRUN_KEYSTORE_KEY_ALIAS")
-            keyPassword = System.getenv("DROIDRUN_KEYSTORE_KEY_PASSWORD")
+            val local = Properties().apply {
+                rootProject.file("signing.properties").takeIf { it.isFile }?.inputStream()?.use { load(it) }
+            }
+            fun signing(name: String, env: String): String? =
+                local.getProperty(name) ?: (project.findProperty(name) as String?) ?: System.getenv(env)
+            storeFile = signing("genagent.storeFile", "GENAGENT_STORE_FILE")?.let { rootProject.file(it) }
+            storePassword = signing("genagent.storePassword", "GENAGENT_STORE_PASSWORD")
+            keyAlias = signing("genagent.keyAlias", "GENAGENT_KEY_ALIAS")
+            keyPassword = signing("genagent.keyPassword", "GENAGENT_KEY_PASSWORD")
         }
     }
 
@@ -49,6 +60,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+        debug {
+            signingConfig = signingConfigs.getByName("release")
         }
     }
     compileOptions {
@@ -75,4 +89,11 @@ dependencies {
     testImplementation(libs.mockk)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
+}
+
+tasks.register<Copy>("dist") {
+    dependsOn("assembleRelease")
+    from(layout.buildDirectory.dir("outputs/apk/release"))
+    include("*.apk")
+    into(rootProject.layout.projectDirectory.dir("dist"))
 }

@@ -33,62 +33,59 @@ class UpdateCheckerTest {
     }
 
     @Test
-    fun parseFeed_acceptsCanonicalFeed() {
-        val feed = """
-            {
-              "version": "1.2.3",
-              "versionCode": 123,
-              "packageName": "com.mobilerun.portal",
-              "apkUrl": "https://github.com/droidrun/mobilerun-portal/releases/download/v1.2.3/com.mobilerun.portal-1.2.3.apk",
-              "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-            }
-        """.trimIndent()
+    fun parseFeed_acceptsGenfarmerContract() {
+        val info = UpdateChecker.parseFeed(feed(), PACKAGE)
 
-        val info = UpdateChecker.parseFeed(feed, "com.mobilerun.portal")
-
-        assertEquals("1.2.3", info.latestVersion)
-        assertEquals(123L, info.versionCode)
-        assertEquals("com.mobilerun.portal", info.packageName)
+        assertEquals("58", info.latestVersion)
+        assertEquals(58L, info.versionCode)
+        assertEquals(PACKAGE, info.packageName)
+        assertEquals("https://cdn.example.com/genagent_58.apk", info.apkUrl)
+        assertEquals("aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d", info.checksum)
     }
 
-    @Test(expected = IllegalArgumentException::class)
-    fun parseFeed_rejectsWrongPackage() {
-        UpdateChecker.parseFeed(validFeed(packageName = "com.droidrun.portal"), "com.mobilerun.portal")
-    }
-
-    @Test(expected = IllegalArgumentException::class)
-    fun parseFeed_rejectsMissingApkUrl() {
-        val feed = """
-            {
-              "version": "1.2.3",
-              "versionCode": 123,
-              "packageName": "com.mobilerun.portal",
-              "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-            }
-        """.trimIndent()
-        UpdateChecker.parseFeed(feed, "com.mobilerun.portal")
-    }
-
-    @Test(expected = IllegalArgumentException::class)
-    fun parseFeed_rejectsHttpUrlInProductionMode() {
-        UpdateChecker.parseFeed(
-            validFeed(apkUrl = "http://example.com/app.apk"),
-            "com.mobilerun.portal",
-            allowLocalHttp = false,
+    @Test
+    fun parseFeed_acceptsStringVersionCodeAndVersionName() {
+        val info = UpdateChecker.parseFeed(
+            """{"data":{"version_code":"59","version_name":"v1.2.0","download_link":"https://x/y.apk"}}""",
+            PACKAGE,
         )
+
+        assertEquals(59L, info.versionCode)
+        assertEquals("1.2.0", info.latestVersion)
+        assertEquals("", info.checksum)
     }
 
     @Test(expected = IllegalArgumentException::class)
-    fun parseFeed_rejectsMissingSha() {
-        val feed = """
-            {
-              "version": "1.2.3",
-              "versionCode": 123,
-              "packageName": "com.mobilerun.portal",
-              "apkUrl": "https://github.com/droidrun/mobilerun-portal/releases/download/v1.2.3/com.mobilerun.portal-1.2.3.apk"
-            }
-        """.trimIndent()
-        UpdateChecker.parseFeed(feed, "com.mobilerun.portal")
+    fun parseFeed_rejectsMissingData() {
+        UpdateChecker.parseFeed("""{"version_code":58}""", PACKAGE)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun parseFeed_rejectsMissingDownloadLink() {
+        UpdateChecker.parseFeed(feed(link = ""), PACKAGE)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun parseFeed_rejectsMalformedChecksum() {
+        UpdateChecker.parseFeed(feed(checksum = "not-a-hash"), PACKAGE)
+    }
+
+    @Test
+    fun matchesChecksum_acceptsSha1AndSha256() {
+        val apk = File.createTempFile("genagent-update", ".apk")
+        try {
+            apk.writeBytes("hello".toByteArray())
+            assertTrue(UpdateChecker.matchesChecksum(apk, "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d"))
+            assertTrue(
+                UpdateChecker.matchesChecksum(
+                    apk,
+                    "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+                ),
+            )
+            assertFalse(UpdateChecker.matchesChecksum(apk, "0000000000000000000000000000000000000000"))
+        } finally {
+            apk.delete()
+        }
     }
 
     @Test
@@ -115,18 +112,14 @@ class UpdateCheckerTest {
         }
     }
 
-    private fun validFeed(
-        packageName: String = "com.mobilerun.portal",
-        apkUrl: String = "https://github.com/droidrun/mobilerun-portal/releases/download/v1.2.3/com.mobilerun.portal-1.2.3.apk",
+    private fun feed(
+        link: String = "https://cdn.example.com/genagent_58.apk",
+        checksum: String = "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d",
     ): String {
-        return """
-            {
-              "version": "1.2.3",
-              "versionCode": 123,
-              "packageName": "$packageName",
-              "apkUrl": "$apkUrl",
-              "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-            }
-        """.trimIndent()
+        return """{"data":{"version_code":58,"download_link":"$link","checksum":"$checksum"}}"""
+    }
+
+    private companion object {
+        const val PACKAGE = "com.genfarmer.llmagent"
     }
 }

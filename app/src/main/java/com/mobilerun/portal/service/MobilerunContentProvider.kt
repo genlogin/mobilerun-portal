@@ -1,5 +1,6 @@
 package com.mobilerun.portal.service
 
+import com.mobilerun.portal.BuildConfig
 import android.content.ContentProvider
 import android.content.Context
 import android.content.ContentValues
@@ -493,7 +494,7 @@ private fun buildCloudTaskSettings(
 class MobilerunContentProvider : ContentProvider() {
     companion object {
         private const val TAG = "MobilerunContentProvider"
-        private const val AUTHORITY = "com.mobilerun.portal"
+        private const val AUTHORITY = BuildConfig.APPLICATION_ID
         private const val A11Y_TREE = 1
         private const val PHONE_STATE = 2
         private const val PING = 3

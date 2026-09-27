@@ -1,5 +1,6 @@
 package com.mobilerun.portal.ui
 
+import com.mobilerun.portal.BuildConfig
 import com.mobilerun.portal.config.ConfigManager
 import com.mobilerun.portal.service.MobilerunAccessibilityService
 import com.mobilerun.portal.service.performExplicitReverseConnectionDisconnect
@@ -1330,11 +1331,6 @@ class MainActivity : AppCompatActivity(), ConfigManager.ConfigChangeListener {
             showUpdateInProgressState()
             return
         }
-        if (!packageManager.canRequestPackageInstalls()) {
-            showInstallPermissionDialogForUpdate()
-            return
-        }
-
         showUpdateInProgressState()
         UpdateChecker.downloadAndInstall(
             context = this,
@@ -1388,17 +1384,6 @@ class MainActivity : AppCompatActivity(), ConfigManager.ConfigChangeListener {
             }
             null -> Unit
         }
-    }
-
-    private fun showInstallPermissionDialogForUpdate() {
-        AlertDialog.Builder(this)
-            .setTitle(R.string.update_install_permission_title)
-            .setMessage(R.string.update_install_permission_message)
-            .setPositiveButton(R.string.update_open_install_settings) { _, _ ->
-                UpdateChecker.openInstallPermissionSettings(this)
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
     }
 
     private fun showSignatureConflictDialog(apkSavedToDownloads: Boolean, apkUrl: String?) {
@@ -2007,7 +1992,7 @@ class MainActivity : AppCompatActivity(), ConfigManager.ConfigChangeListener {
     private fun fetchElementData() {
         try {
             // Use ContentProvider to get combined state (a11y tree + phone state)
-            val uri = Uri.parse("content://com.mobilerun.portal/state")
+            val uri = Uri.parse("content://${BuildConfig.APPLICATION_ID}/state")
 
             val cursor = contentResolver.query(
                 uri,
@@ -2272,7 +2257,7 @@ class MainActivity : AppCompatActivity(), ConfigManager.ConfigChangeListener {
             startActivity(intent)
             Toast.makeText(
                 this,
-                "Please enable Mobilerun Portal in Accessibility Services",
+                "Please enable GenAgent in Accessibility Services",
                 Toast.LENGTH_LONG
             ).show()
         } catch (e: Exception) {

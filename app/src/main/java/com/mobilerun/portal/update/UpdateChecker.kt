@@ -3,7 +3,6 @@ package com.mobilerun.portal.update
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -14,15 +13,12 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
 import com.mobilerun.portal.BuildConfig
-import okhttp3.Call
-import okhttp3.Callback
+import com.mobilerun.portal.api.ApiHandler
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
-import java.net.URI
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ExecutorService
@@ -35,7 +31,7 @@ data class UpdateInfo(
     val versionCode: Long,
     val packageName: String,
     val apkUrl: String,
-    val sha256: String,
+    val checksum: String,
 )
 
 sealed class UpdateCheckResult {
@@ -52,20 +48,25 @@ sealed class InstallResult {
     ) : InstallResult()
 }
 
+class UpdateException(message: String) : IOException(message)
+
 object UpdateChecker {
-    private const val TAG = "UpdateChecker"
-    private const val EXPECTED_PACKAGE_NAME = "com.mobilerun.portal"
+    private const val TAG = "GenAgent/Update"
+    private const val USER_AGENT = "GenAgent-AutoUpdater/1.0"
     private const val PREFS_NAME = "portal_update"
     private const val KEY_LAST_CHECK_MS = "last_check_ms"
     private const val KEY_CACHED_VERSION = "cached_version"
     private const val KEY_CACHED_VERSION_CODE = "cached_version_code"
     private const val KEY_CACHED_PACKAGE_NAME = "cached_package_name"
     private const val KEY_CACHED_APK_URL = "cached_apk_url"
-    private const val KEY_CACHED_SHA256 = "cached_sha256"
+    private const val KEY_CACHED_CHECKSUM = "cached_checksum"
     private const val KEY_RELAUNCH_REQUESTED_MS = "relaunch_requested_ms"
-    private const val CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000L
     private const val RELAUNCH_REQUEST_TTL_MS = 10 * 60 * 1000L
+    private const val STAGING = "/data/local/tmp/genagent-update.apk"
     const val APK_CACHE_FILENAME = "portal-update.apk"
+
+    private val checkIntervalMs: Long
+        get() = BuildConfig.UPDATE_INTERVAL_MINUTES * 60_000L
 
     @Volatile
     var pendingInstallResult: InstallResult? = null
@@ -75,16 +76,16 @@ object UpdateChecker {
 
     private val updateInstallInProgress = AtomicBoolean(false)
     private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
-    private val downloadExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val executor: ExecutorService = Executors.newSingleThreadExecutor()
     private val apiClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
             .build()
     }
     private val downloadClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.MINUTES)
             .followRedirects(true)
             .build()
@@ -95,14 +96,11 @@ object UpdateChecker {
         callback: (UpdateCheckResult) -> Unit,
     ) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val now = System.currentTimeMillis()
-        val cached = getCachedUpdate(context)
-        if (cached != null && now - prefs.getLong(KEY_LAST_CHECK_MS, 0L) < CHECK_INTERVAL_MS) {
-            callback(UpdateCheckResult.Available(cached))
-            return
-        }
-        if (now - prefs.getLong(KEY_LAST_CHECK_MS, 0L) < CHECK_INTERVAL_MS) {
-            callback(UpdateCheckResult.UpToDate)
+        val recentlyChecked =
+            System.currentTimeMillis() - prefs.getLong(KEY_LAST_CHECK_MS, 0L) < checkIntervalMs
+        if (recentlyChecked) {
+            val cached = getCachedUpdate(context)
+            callback(if (cached != null) UpdateCheckResult.Available(cached) else UpdateCheckResult.UpToDate)
             return
         }
         checkForUpdate(context, callback)
@@ -112,76 +110,60 @@ object UpdateChecker {
         context: Context,
         callback: (UpdateCheckResult) -> Unit,
     ) {
+        val appContext = context.applicationContext
+        executor.execute {
+            val result = try {
+                val info = checkBlocking(appContext)
+                if (info != null) UpdateCheckResult.Available(info) else UpdateCheckResult.UpToDate
+            } catch (e: Exception) {
+                Log.w(TAG, "update check failed: ${e.message}")
+                UpdateCheckResult.Failed(e.message ?: "Update check failed")
+            }
+            mainHandler.post { callback(result) }
+        }
+    }
+
+    fun checkBlocking(context: Context): UpdateInfo? {
         val request = Request.Builder()
-            .url(BuildConfig.UPDATE_FEED_URL)
+            .url(BuildConfig.UPDATE_API)
+            .header("User-Agent", USER_AGENT)
             .header("Accept", "application/json")
-            .header("User-Agent", "mobilerun-portal/${getInstalledVersion(context)}")
+            .header("Cache-Control", "no-cache")
+            .get()
             .build()
 
-        apiClient.newCall(request).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                mainHandler.post {
-                    callback(UpdateCheckResult.Failed("Network error: ${e.message}"))
-                }
+        val info = apiClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw UpdateException("Check failed: HTTP ${response.code}")
             }
-
-            override fun onResponse(call: Call, response: Response) {
-                response.use {
-                    if (!response.isSuccessful) {
-                        mainHandler.post {
-                            callback(UpdateCheckResult.Failed("Check failed: HTTP ${response.code}"))
-                        }
-                        return
-                    }
-
-                    val body = response.body?.string()
-                    if (body.isNullOrBlank()) {
-                        mainHandler.post { callback(UpdateCheckResult.Failed("Empty response")) }
-                        return
-                    }
-
-                    val result = try {
-                        val info = parseFeed(
-                            body,
-                            expectedPackageName = EXPECTED_PACKAGE_NAME,
-                            allowLocalHttp = BuildConfig.DEBUG,
-                        )
-                        if (isNewerThanInstalled(context, info)) {
-                            cacheUpdate(context, info)
-                            UpdateCheckResult.Available(info)
-                        } else {
-                            clearCachedUpdate(context)
-                            UpdateCheckResult.UpToDate
-                        }
-                    } catch (e: IllegalArgumentException) {
-                        UpdateCheckResult.Failed(e.message ?: "Invalid update feed")
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Update check failed", e)
-                        UpdateCheckResult.Failed("Parse error: ${e.message}")
-                    }
-                    if (result !is UpdateCheckResult.Failed) {
-                        markChecked(context)
-                    }
-                    mainHandler.post { callback(result) }
-                }
+            val body = response.body?.string()
+            if (body.isNullOrBlank()) throw UpdateException("Empty response")
+            try {
+                parseFeed(body, context.packageName)
+            } catch (e: IllegalArgumentException) {
+                throw UpdateException(e.message ?: "Invalid update response")
             }
-        })
+        }
+        markChecked(context)
+        return if (info.versionCode > getInstalledVersionCode(context)) {
+            cacheUpdate(context, info)
+            info
+        } else {
+            clearCachedUpdate(context)
+            null
+        }
     }
 
     fun getCachedUpdate(context: Context): UpdateInfo? {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val version = prefs.getString(KEY_CACHED_VERSION, null) ?: return null
-        val packageName = prefs.getString(KEY_CACHED_PACKAGE_NAME, null) ?: return null
-        val apkUrl = prefs.getString(KEY_CACHED_APK_URL, null) ?: return null
-        val sha256 = prefs.getString(KEY_CACHED_SHA256, null) ?: return null
         val info = UpdateInfo(
-            latestVersion = version,
+            latestVersion = prefs.getString(KEY_CACHED_VERSION, null) ?: return null,
             versionCode = prefs.getLong(KEY_CACHED_VERSION_CODE, -1L),
-            packageName = packageName,
-            apkUrl = apkUrl,
-            sha256 = sha256,
+            packageName = prefs.getString(KEY_CACHED_PACKAGE_NAME, null) ?: return null,
+            apkUrl = prefs.getString(KEY_CACHED_APK_URL, null) ?: return null,
+            checksum = prefs.getString(KEY_CACHED_CHECKSUM, null) ?: "",
         )
-        return if (isNewerThanInstalled(context, info)) info else null
+        return if (info.versionCode > getInstalledVersionCode(context)) info else null
     }
 
     fun downloadAndInstall(
@@ -190,95 +172,92 @@ object UpdateChecker {
         onProgress: (Int) -> Unit,
         onError: (String) -> Unit,
     ) {
-        if (!updateInstallInProgress.compareAndSet(false, true)) {
-            return
-        }
-
-        downloadExecutor.execute {
-            pendingInstallApkUrl = updateInfo.apkUrl
-            if (!context.packageManager.canRequestPackageInstalls()) {
-                pendingInstallApkUrl = null
-                clearActiveInstallState()
-                mainHandler.post { onError("Install permission is not enabled") }
-                return@execute
-            }
-
-            val apkFile = File(context.cacheDir, APK_CACHE_FILENAME)
+        val appContext = context.applicationContext
+        if (updateInstallInProgress.get()) return
+        executor.execute {
             try {
-                val request = Request.Builder()
-                    .url(updateInfo.apkUrl)
-                    .header("User-Agent", "mobilerun-portal/${getInstalledVersion(context)}")
-                    .build()
-
-                downloadClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        pendingInstallApkUrl = null
-                        clearActiveInstallState()
-                        mainHandler.post { onError("Download failed: HTTP ${response.code}") }
-                        return@execute
-                    }
-
-                    val body = response.body ?: run {
-                        pendingInstallApkUrl = null
-                        clearActiveInstallState()
-                        mainHandler.post { onError("Empty download response") }
-                        return@execute
-                    }
-
-                    val totalBytes = body.contentLength()
-                    var downloadedBytes = 0L
-                    var lastProgress = -1
-                    apkFile.outputStream().use { output ->
-                        body.byteStream().use { input ->
-                            val buffer = ByteArray(65536)
-                            var bytesRead: Int
-                            while (input.read(buffer).also { bytesRead = it } != -1) {
-                                output.write(buffer, 0, bytesRead)
-                                downloadedBytes += bytesRead
-                                if (totalBytes > 0) {
-                                    val progress = (downloadedBytes * 100 / totalBytes).toInt()
-                                    if (progress != lastProgress) {
-                                        lastProgress = progress
-                                        mainHandler.post { onProgress(progress) }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (!matchesSha256(apkFile, updateInfo.sha256)) {
-                        apkFile.delete()
-                        pendingInstallApkUrl = null
-                        clearActiveInstallState()
-                        mainHandler.post { onError("Downloaded APK failed checksum verification") }
-                        return@execute
-                    }
-
-                    val archivePackageName = getArchivePackageName(context, apkFile)
-                    if (archivePackageName != EXPECTED_PACKAGE_NAME) {
-                        apkFile.delete()
-                        pendingInstallApkUrl = null
-                        clearActiveInstallState()
-                        val errorMessage = if (archivePackageName == null) {
-                            "Downloaded APK package could not be verified"
-                        } else {
-                            "Downloaded APK package mismatch: expected $EXPECTED_PACKAGE_NAME, got $archivePackageName"
-                        }
-                        mainHandler.post { onError(errorMessage) }
-                        return@execute
-                    }
-
-                    mainHandler.post { onProgress(100) }
-                    commitInstallSession(context, apkFile)
+                requestRelaunchAfterUpdate(appContext)
+                installBlocking(appContext, updateInfo) { percent ->
+                    mainHandler.post { onProgress(percent) }
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "Update download/install failed", e)
-                apkFile.delete()
-                pendingInstallApkUrl = null
-                clearActiveInstallState()
-                clearRelaunchAfterUpdate(context)
-                mainHandler.post { onError("Update failed: ${e.message}") }
+                clearRelaunchAfterUpdate(appContext)
+                val message = "Update failed: ${e.message}"
+                if (pendingInstallResult !is InstallResult.SignatureConflict) {
+                    pendingInstallResult = InstallResult.Done(false, message)
+                }
+                mainHandler.post { onError(message) }
             }
+        }
+    }
+
+    fun installBlocking(
+        context: Context,
+        info: UpdateInfo,
+        onProgress: (Int) -> Unit = {},
+    ) {
+        if (!updateInstallInProgress.compareAndSet(false, true)) {
+            throw UpdateException("An update is already being installed")
+        }
+        pendingInstallApkUrl = info.apkUrl
+        val apkFile = File(context.cacheDir, APK_CACHE_FILENAME)
+        try {
+            if (!RootShell.isRooted()) {
+                throw UpdateException("Root access is required to install an update")
+            }
+            download(info.apkUrl, apkFile, onProgress)
+
+            if (info.checksum.isNotEmpty() && !matchesChecksum(apkFile, info.checksum)) {
+                apkFile.delete()
+                throw UpdateException("Downloaded APK failed checksum verification")
+            }
+
+            val archivePackageName = getArchivePackageName(context, apkFile)
+            if (archivePackageName != context.packageName) {
+                apkFile.delete()
+                throw UpdateException(
+                    if (archivePackageName == null) {
+                        "Downloaded file is not a valid APK"
+                    } else {
+                        "Update is for $archivePackageName, not ${context.packageName}"
+                    },
+                )
+            }
+
+            val staged = RootShell.exec(
+                "cat ${RootShell.quote(apkFile.absolutePath)} > $STAGING && chmod 644 $STAGING",
+            )
+            if (!staged.isSuccess) {
+                throw UpdateException("Could not stage the update: ${staged.stderr.trim()}")
+            }
+
+            Log.i(TAG, "installing ${info.versionCode} over ${getInstalledVersionCode(context)}")
+            val result = RootShell.exec("pm install -r $STAGING")
+            RootShell.exec("rm -f $STAGING")
+
+            val output = (result.stdout + result.stderr).trim()
+            if (!output.contains("Success", ignoreCase = true)) {
+                if (output.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE", ignoreCase = true)) {
+                    pendingInstallResult = InstallResult.SignatureConflict(
+                        saveCachedApkToDownloads(context) != null,
+                        info.apkUrl,
+                    )
+                    context.sendBroadcast(
+                        Intent(UpdateInstallReceiver.ACTION_SIGNATURE_CONFLICT)
+                            .setPackage(context.packageName)
+                            .putExtra(UpdateInstallReceiver.EXTRA_APK_URL, info.apkUrl),
+                    )
+                }
+                throw UpdateException(output.ifEmpty { "pm install failed (exit ${result.exitCode})" })
+            }
+            apkFile.delete()
+            clearCachedUpdate(context)
+            pendingInstallResult = InstallResult.Done(true, "Update installed successfully")
+            broadcastResult(context, true, "Update installed successfully")
+            Log.i(TAG, "installed update ${info.versionCode}")
+        } finally {
+            pendingInstallApkUrl = null
+            clearActiveInstallState()
         }
     }
 
@@ -292,7 +271,7 @@ object UpdateChecker {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putLong(KEY_RELAUNCH_REQUESTED_MS, System.currentTimeMillis())
-            .apply()
+            .commit()
     }
 
     fun clearRelaunchAfterUpdate(context: Context) {
@@ -312,33 +291,26 @@ object UpdateChecker {
         return ageMs in 0..RELAUNCH_REQUEST_TTL_MS
     }
 
-    fun parseFeed(
-        rawJson: String,
-        expectedPackageName: String = EXPECTED_PACKAGE_NAME,
-        allowLocalHttp: Boolean = false,
-    ): UpdateInfo {
-        val json = JSONObject(rawJson)
-        val version = json.optString("version").trim().removePrefix("v")
-        require(version.isNotBlank()) { "Update feed is missing version" }
+    fun parseFeed(rawJson: String, expectedPackageName: String): UpdateInfo {
+        val data = JSONObject(rawJson).optJSONObject("data")
+        requireNotNull(data) { "Update response missing data field" }
 
-        val versionCode = json.optLong("versionCode", -1L)
-        require(versionCode > 0) { "Update feed is missing versionCode" }
+        val versionCode = data.optString("version_code").trim().toLongOrNull()
+        require(versionCode != null && versionCode > 0) { "Update response has no usable version_code" }
 
-        val packageName = json.optString("packageName").trim()
-        require(packageName == expectedPackageName) {
-            "Update package mismatch: expected $expectedPackageName, got $packageName"
+        val apkUrl = data.optString("download_link").trim()
+        require(apkUrl.isNotBlank()) { "Update response has no download_link" }
+
+        val checksum = data.optString("checksum").trim().lowercase(Locale.US)
+        require(checksum.isEmpty() || checksum.matches(Regex("^([0-9a-f]{40}|[0-9a-f]{64})$"))) {
+            "Update response has an invalid checksum"
         }
 
-        val apkUrl = json.optString("apkUrl").trim()
-        require(apkUrl.isNotBlank()) { "Update feed is missing apkUrl" }
-        require(isAllowedApkUrl(apkUrl, allowLocalHttp)) { "Update APK URL must use HTTPS" }
+        val version = data.optString("version_name").trim().removePrefix("v")
+            .ifEmpty { data.optString("version").trim().removePrefix("v") }
+            .ifEmpty { versionCode.toString() }
 
-        val sha256 = json.optString("sha256").trim().lowercase(Locale.US)
-        require(sha256.matches(Regex("^[0-9a-f]{64}$"))) {
-            "Update feed is missing a valid sha256"
-        }
-
-        return UpdateInfo(version, versionCode, packageName, apkUrl, sha256)
+        return UpdateInfo(version, versionCode, expectedPackageName, apkUrl, checksum)
     }
 
     fun isNewerVersion(latest: String, current: String): Boolean {
@@ -354,25 +326,17 @@ object UpdateChecker {
         return false
     }
 
-    fun sha256Hex(bytes: ByteArray): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-        return digest.joinToString("") { "%02x".format(it) }
-    }
+    fun sha256Hex(bytes: ByteArray): String = hex(MessageDigest.getInstance("SHA-256").digest(bytes))
 
-    fun sha256Hex(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buffer = ByteArray(65536)
-            var bytesRead: Int
-            while (input.read(buffer).also { bytesRead = it } != -1) {
-                digest.update(buffer, 0, bytesRead)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
-    }
+    fun sha256Hex(file: File): String = digestFile(file, "SHA-256")
 
     fun matchesSha256(file: File, expectedSha256: String): Boolean {
         return sha256Hex(file).equals(expectedSha256, ignoreCase = true)
+    }
+
+    fun matchesChecksum(file: File, expected: String): Boolean {
+        val algorithm = if (expected.length == 40) "SHA-1" else "SHA-256"
+        return digestFile(file, algorithm).equals(expected, ignoreCase = true)
     }
 
     fun openInstallPermissionSettings(context: Context) {
@@ -399,7 +363,7 @@ object UpdateChecker {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val resolver = context.contentResolver
                 val values = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, "MobilerunPortal-update.apk")
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, "GenAgent-update.apk")
                     put(MediaStore.MediaColumns.MIME_TYPE, "application/vnd.android.package-archive")
                     put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
                     put(MediaStore.MediaColumns.IS_PENDING, 1)
@@ -414,17 +378,19 @@ object UpdateChecker {
                     resolver.delete(uri, null, null)
                     return null
                 }
-                val publishValues = ContentValues().apply {
-                    put(MediaStore.MediaColumns.IS_PENDING, 0)
-                }
-                resolver.update(uri, publishValues, null, null)
+                resolver.update(
+                    uri,
+                    ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
+                    null,
+                    null,
+                )
                 uri
             } else {
                 @Suppress("DEPRECATION")
                 val downloadsDir =
                     Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
                 downloadsDir.mkdirs()
-                val output = File(downloadsDir, "MobilerunPortal-update.apk")
+                val output = File(downloadsDir, "GenAgent-update.apk")
                 cacheFile.copyTo(output, overwrite = true)
                 Uri.fromFile(output)
             }
@@ -434,32 +400,64 @@ object UpdateChecker {
         }
     }
 
-    private fun commitInstallSession(context: Context, apkFile: File) {
-        val packageInstaller = context.packageManager.packageInstaller
-        val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-        val sessionId = packageInstaller.createSession(params)
-
-        packageInstaller.openSession(sessionId).use { session ->
-            apkFile.inputStream().use { input ->
-                session.openWrite("base.apk", 0, apkFile.length()).use { output ->
-                    input.copyTo(output)
-                    session.fsync(output)
+    private fun download(url: String, target: File, onProgress: (Int) -> Unit) {
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", USER_AGENT)
+            .get()
+            .build()
+        downloadClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw UpdateException("Download failed: HTTP ${response.code}")
+            val body = response.body ?: throw UpdateException("Empty download response")
+            val total = body.contentLength()
+            var written = 0L
+            var lastProgress = -1
+            target.outputStream().use { output ->
+                body.byteStream().use { input ->
+                    val buffer = ByteArray(256 * 1024)
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        output.write(buffer, 0, read)
+                        written += read
+                        if (total > 0) {
+                            val progress = (written * 100 / total).toInt()
+                            if (progress != lastProgress) {
+                                lastProgress = progress
+                                onProgress(progress)
+                            }
+                        }
+                    }
                 }
             }
-            val intent = Intent(context, UpdateInstallReceiver::class.java).apply {
-                action = UpdateInstallReceiver.ACTION_INSTALL_STATUS
-            }
-            val pendingIntent = android.app.PendingIntent.getBroadcast(
-                context,
-                sessionId,
-                intent,
-                android.app.PendingIntent.FLAG_UPDATE_CURRENT or
-                    android.app.PendingIntent.FLAG_MUTABLE,
-            )
-            requestRelaunchAfterUpdate(context)
-            session.commit(pendingIntent.intentSender)
         }
+        onProgress(100)
     }
+
+    private fun broadcastResult(context: Context, success: Boolean, message: String) {
+        context.sendBroadcast(
+            Intent(ApiHandler.ACTION_INSTALL_RESULT)
+                .setPackage(context.packageName)
+                .putExtra(UpdateInstallReceiver.EXTRA_IS_PORTAL_UPDATE, true)
+                .putExtra(ApiHandler.EXTRA_INSTALL_SUCCESS, success)
+                .putExtra(ApiHandler.EXTRA_INSTALL_MESSAGE, message),
+        )
+    }
+
+    private fun digestFile(file: File, algorithm: String): String {
+        val digest = MessageDigest.getInstance(algorithm)
+        file.inputStream().use { input ->
+            val buffer = ByteArray(256 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return hex(digest.digest())
+    }
+
+    private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
 
     private fun getArchivePackageName(context: Context, apkFile: File): String? {
         val packageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -472,35 +470,6 @@ object UpdateChecker {
             context.packageManager.getPackageArchiveInfo(apkFile.absolutePath, 0)
         }
         return packageInfo?.packageName
-    }
-
-    private fun isAllowedApkUrl(url: String, allowLocalHttp: Boolean): Boolean {
-        return try {
-            val uri = URI(url)
-            when (uri.scheme?.lowercase(Locale.US)) {
-                "https" -> true
-                "http" -> allowLocalHttp && uri.host in setOf("localhost", "127.0.0.1", "10.0.2.2")
-                else -> false
-            }
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun isNewerThanInstalled(context: Context, info: UpdateInfo): Boolean {
-        val currentVersionCode = getInstalledVersionCode(context)
-        if (currentVersionCode > 0 && info.versionCode > 0) {
-            return info.versionCode > currentVersionCode
-        }
-        return isNewerVersion(info.latestVersion, getInstalledVersion(context))
-    }
-
-    private fun getInstalledVersion(context: Context): String {
-        return try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0.0.0"
-        } catch (e: Exception) {
-            "0.0.0"
-        }
     }
 
     private fun getInstalledVersionCode(context: Context): Long {
@@ -523,7 +492,7 @@ object UpdateChecker {
             .putLong(KEY_CACHED_VERSION_CODE, info.versionCode)
             .putString(KEY_CACHED_PACKAGE_NAME, info.packageName)
             .putString(KEY_CACHED_APK_URL, info.apkUrl)
-            .putString(KEY_CACHED_SHA256, info.sha256)
+            .putString(KEY_CACHED_CHECKSUM, info.checksum)
             .apply()
     }
 
@@ -533,7 +502,7 @@ object UpdateChecker {
             .remove(KEY_CACHED_VERSION_CODE)
             .remove(KEY_CACHED_PACKAGE_NAME)
             .remove(KEY_CACHED_APK_URL)
-            .remove(KEY_CACHED_SHA256)
+            .remove(KEY_CACHED_CHECKSUM)
             .apply()
     }
 

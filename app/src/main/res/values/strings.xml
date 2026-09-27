@@ -1,8 +1,8 @@
 <resources>
-    <string name="app_name">Mobilerun Portal</string>
-    <string name="accessibility_service_description">Mobilerun Portal identifies and visualizes UI elements on screen. This service helps to detect which elements are visible to the user by examining the layers of the UI, which is useful for UI analysis and automation.</string>
-    <string name="keyboard_name">Mobilerun Keyboard</string>
-    <string name="keyboard_on">Mobilerun Keyboard</string>
+    <string name="app_name">GenAgent</string>
+    <string name="accessibility_service_description">GenAgent identifies and visualizes UI elements on screen. This service helps to detect which elements are visible to the user by examining the layers of the UI, which is useful for UI analysis and automation.</string>
+    <string name="keyboard_name">GenAgent Keyboard</string>
+    <string name="keyboard_on">GenAgent Keyboard</string>
 
     <!-- Activity Main -->
     <string name="settings_content_description">Settings</string>
@@ -200,7 +200,7 @@
 
     <!-- Permission Dialog -->
     <string name="permission_required_title">Permission Required</string>
-    <string name="install_permission_message">To install apps, Mobilerun Portal needs permission to install from unknown sources.</string>
+    <string name="install_permission_message">To install apps, GenAgent needs permission to install from unknown sources.</string>
     <string name="install_permission_steps">1. Tap \"Open Settings\" below\n2. Enable \"Allow from this source\"\n3. Return and try again</string>
     <string name="open_settings">Open Settings</string>
     <string name="cancel">Cancel</string>
@@ -248,9 +248,9 @@
     <string name="task_prompt_status_unexpected_response">Mobilerun returned an unexpected response.</string>
 
     <!-- Keyboard Warning -->
-    <string name="keyboard_enabled_message">Mobilerun Keyboard active.</string>
-    <string name="keyboard_not_enabled_warning">Mobilerun Keyboard not active. Using accessibility fallback for text input.</string>
-    <string name="keyboard_enable_settings_help">Enable Mobilerun Keyboard, then select it as your keyboard.</string>
+    <string name="keyboard_enabled_message">GenAgent Keyboard active.</string>
+    <string name="keyboard_not_enabled_warning">GenAgent Keyboard not active. Using accessibility fallback for text input.</string>
+    <string name="keyboard_enable_settings_help">Enable GenAgent Keyboard, then select it as your keyboard.</string>
     <string name="keyboard_switch_settings_help">Enable another keyboard, then switch to it.</string>
     <string name="keyboard_switch_unavailable">Could not open keyboard switching options.</string>
     <string name="select_keyboard">Select</string>
@@ -265,8 +265,8 @@
     <string name="update_downloading">Downloading…</string>
     <string name="update_downloading_percent">Downloading %1$d%%</string>
     <string name="update_requires_reinstall">Reinstall required</string>
-    <string name="update_signature_mismatch_message">This update uses a different signing key and cannot install over the current app.\n\nThe new APK has been saved to your Downloads folder. Open app settings, uninstall Mobilerun Portal, then install MobilerunPortal-update.apk from Downloads.</string>
-    <string name="update_signature_mismatch_save_failed_message">This update uses a different signing key and cannot install over the current app.\n\nPortal could not save the new APK to Downloads. Download the update APK first, then uninstall Mobilerun Portal and install the downloaded APK.</string>
+    <string name="update_signature_mismatch_message">This update uses a different signing key and cannot install over the current app.\n\nThe new APK has been saved to your Downloads folder. Open app settings, uninstall GenAgent, then install GenAgent-update.apk from Downloads.</string>
+    <string name="update_signature_mismatch_save_failed_message">This update uses a different signing key and cannot install over the current app.\n\nPortal could not save the new APK to Downloads. Download the update APK first, then uninstall GenAgent and install the downloaded APK.</string>
     <string name="update_uninstall">Go to App Settings</string>
     <string name="update_download_apk">Download APK</string>
     <string name="update_open_download_failed">Could not open the update download.</string>
@@ -275,7 +275,7 @@
     <string name="update_up_to_date">You’re up to date (v%1$s)</string>
     <string name="update_check_failed">Update check failed: %1$s</string>
     <string name="update_install_permission_title">Install permission required</string>
-    <string name="update_install_permission_message">Mobilerun Portal needs permission to install APK updates. Enable “Allow from this source,” then return and try again.</string>
+    <string name="update_install_permission_message">GenAgent needs permission to install APK updates. Enable “Allow from this source,” then return and try again.</string>
     <string name="update_open_install_settings">Open install settings</string>
 
     <!-- File Access Warning -->

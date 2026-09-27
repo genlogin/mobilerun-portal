@@ -320,7 +320,7 @@ class SettingsActivity : AppCompatActivity(), ConfigManager.ConfigChangeListener
                 startActivity(intent)
                 android.widget.Toast.makeText(
                     this,
-                    "Please grant Notification Access to Mobilerun Portal",
+                    "Please grant Notification Access to GenAgent",
                     android.widget.Toast.LENGTH_LONG
                 ).show()
             } catch (e: Exception) {
@@ -456,11 +456,6 @@ class SettingsActivity : AppCompatActivity(), ConfigManager.ConfigChangeListener
             showUpdateInProgressState()
             return
         }
-        if (!packageManager.canRequestPackageInstalls()) {
-            showInstallPermissionDialogForUpdate()
-            return
-        }
-
         showUpdateInProgressState()
         UpdateChecker.downloadAndInstall(
             context = this,
@@ -516,17 +511,6 @@ class SettingsActivity : AppCompatActivity(), ConfigManager.ConfigChangeListener
             }
             null -> Unit
         }
-    }
-
-    private fun showInstallPermissionDialogForUpdate() {
-        AlertDialog.Builder(this)
-            .setTitle(R.string.update_install_permission_title)
-            .setMessage(R.string.update_install_permission_message)
-            .setPositiveButton(R.string.update_open_install_settings) { _, _ ->
-                UpdateChecker.openInstallPermissionSettings(this)
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
     }
 
     private fun showSignatureConflictDialog(apkSavedToDownloads: Boolean, apkUrl: String?) {

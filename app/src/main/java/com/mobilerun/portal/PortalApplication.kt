@@ -10,6 +10,7 @@ import com.mobilerun.portal.service.http402BlockedPresentationState
 import com.mobilerun.portal.state.AppForegroundTransitionTracker
 import com.mobilerun.portal.state.AppVisibilityTracker
 import com.mobilerun.portal.state.ConnectionStateManager
+import com.mobilerun.portal.update.AutoUpdateJobService
 
 class PortalApplication : Application() {
     private val foregroundTransitionTracker =
@@ -20,6 +21,7 @@ class PortalApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        AutoUpdateJobService.schedule(this)
         val configManager = ConfigManager.getInstance(this)
         val http402Snapshot = configManager.reverseJoinHttp402Snapshot()
         http402BlockedPresentationState(

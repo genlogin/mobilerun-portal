@@ -143,6 +143,21 @@
             android:enabled="true"
             android:exported="false" />
 
+        <service
+            android:name=".update.AutoUpdateJobService"
+            android:exported="false"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+
+        <receiver
+            android:name=".update.AutoUpdateJobService$Trigger"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <receiver
             android:name=".update.UpdateRelaunchReceiver"
             android:enabled="true"
