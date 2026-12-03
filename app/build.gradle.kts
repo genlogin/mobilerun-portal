@@ -3,6 +3,7 @@ import java.util.Properties
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.jetbrains.kotlin.android)
+    id("com.chaquo.python")
 }
 
 android {
@@ -71,6 +72,17 @@ android {
     }
     kotlinOptions {
         jvmTarget = "1.8"
+    }
+}
+
+// Bộ chạy kịch bản RunDroid: runtime (Python, tải từ server theo sha256) chạy ngay trên máy. Mã runtime KHÔNG đóng trong APK,
+// chỉ có Python + thư viện nó cần lúc import (httpx). Bản Python phải trùng bản `python3` trên máy build (bytecode).
+chaquopy {
+    defaultConfig {
+        version = (project.findProperty("chaquopyPython") as String?) ?: "3.13"
+        pip {
+            install("httpx==0.28.1")
+        }
     }
 }
 

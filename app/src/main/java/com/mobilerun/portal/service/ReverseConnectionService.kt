@@ -1,5 +1,6 @@
 package com.mobilerun.portal.service
 
+import com.mobilerun.portal.runner.RunnerManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -42,7 +43,7 @@ internal fun shouldRedactReverseRequestPayload(normalizedMethod: String): Boolea
 internal fun shouldRedactReverseResponsePayload(normalizedMethod: String): Boolean =
     normalizedMethod == "clipboard/get" || normalizedMethod == "app/deep-link"
 
-class ReverseConnectionService : Service() {
+class ReverseConnectionService : Service(), RunnerManager.Host {
 
     companion object {
         private const val TAG = "ReverseConnService"
@@ -247,8 +248,51 @@ class ReverseConnectionService : Service() {
             headers["X-Remote-Device-Key"] = serviceKey
         }
 
+        // Bộ chạy kịch bản trên máy (RunDroid): server thấy header này mới giao job `runner/start`.
+        headers["X-Genagent-Runner"] = RunnerManager.PROTOCOL.toString()
+
         return headers
     }
+
+    // ---- RunnerManager.Host ------------------------------------------------------------------------------------
+    override val runnerContext: Context
+        get() = applicationContext
+
+    override fun runnerDispatch(requestJson: String): String {
+        val req = JSONObject(requestJson)
+        val id = req.opt("id")?.takeIf { it != JSONObject.NULL }
+        val method = req.optString("method", "")
+        val normalized = method.removePrefix("/action/").removePrefix("action.").removePrefix("/")
+        val params = req.optJSONObject("params") ?: JSONObject()
+        val dispatcher = resolveActionDispatcher(normalized)
+            ?: return ApiResponse.Error("Accessibility Service not ready").toJson(id)
+        return try {
+            dispatcher.dispatch(method, params, origin = ActionDispatcher.Origin.WEBSOCKET_REVERSE, requestId = id)
+                .toJson(id)
+        } catch (e: Exception) {
+            ApiResponse.Error(e.message ?: e.javaClass.simpleName).toJson(id)
+        }
+    }
+
+    override fun runnerSend(text: String): Boolean =
+        try {
+            sendText(text)
+        } catch (e: Exception) {
+            Log.w(TAG, "runner send failed", e)
+            false
+        }
+
+    override fun runnerUrl(path: String): String? {
+        val hostUrl = configManager.reverseConnectionUrlOrDefault
+        if (hostUrl.isBlank()) return null
+        val uri = URI(hostUrl.replace("{deviceId}", configManager.deviceID))
+        val scheme = if (uri.scheme.equals("wss", ignoreCase = true)) "https" else "http"
+        val query = uri.rawQuery?.let { "?$it" } ?: ""
+        return "$scheme://${uri.rawAuthority}$path$query"
+    }
+
+    override fun runnerAuthHeaders(): Map<String, String> =
+        buildHeaders().filterKeys { it == "Authorization" }
 
     private fun logConnectionAttempt(uri: URI, headers: Map<String, String>) {
         val destination = buildString {
@@ -309,6 +353,7 @@ class ReverseConnectionService : Service() {
                     retryController.onConnected()
                     reconnectStartedAtMs = 0L
                     ConnectionStateManager.setState(ConnectionState.CONNECTED)
+                    RunnerManager.onReconnect()
                     showReverseConnectionToastIfEnoughTimeIsPassed()
                     WebRtcManager.getExistingInstance()?.let { manager ->
                         manager.setReverseConnectionService(this@ReverseConnectionService)
@@ -679,6 +724,11 @@ class ReverseConnectionService : Service() {
             }
 
             val params = json.optJSONObject("params") ?: JSONObject()
+
+            if (RunnerManager.isRunnerMethod(normalizedMethod)) {
+                RunnerManager.handle(this, client, normalizedMethod, id, params)
+                return
+            }
 
             // Truncate params log to avoid spamming with large SDP/ICE payloads
             val paramsLog = if (shouldRedactReverseRequestPayload(normalizedMethod)) {
