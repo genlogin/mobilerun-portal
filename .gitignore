@@ -17,3 +17,8 @@ output
 .idea
 /test/
 makeportal
+
+# Khoá ký Genagent: không bao giờ vào repo (build đọc signing.properties ở gốc hoặc biến GENAGENT_*)
+/signing.properties
+*.jks
+*.keystore
