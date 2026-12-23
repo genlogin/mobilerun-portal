@@ -30,7 +30,7 @@ android {
         buildConfigField(
             "int",
             "UPDATE_INTERVAL_MINUTES",
-            (project.findProperty("updateIntervalMinutes") as String?) ?: "60",
+            (project.findProperty("updateIntervalMinutes") as String?) ?: "5",
         )
     }
 

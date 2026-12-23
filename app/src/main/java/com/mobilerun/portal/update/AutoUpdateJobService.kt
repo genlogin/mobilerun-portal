@@ -31,6 +31,7 @@ class AutoUpdateJobService : JobService() {
             } catch (e: Exception) {
                 Log.w(TAG, "auto-update failed: ${e.message}")
             } finally {
+                scheduleNext(applicationContext)
                 jobFinished(params, false)
             }
         }, "GenAgentAutoUpdate").also { it.start() }
@@ -55,22 +56,35 @@ class AutoUpdateJobService : JobService() {
         private const val TAG = "GenAgent/AutoUpdate"
         private const val PERIODIC_JOB_ID = 0x6E4A01
         private const val ONESHOT_JOB_ID = 0x6E4A02
+        private const val NEXT_JOB_ID = 0x6E4A03
 
+        private val intervalMs: Long
+            get() = BuildConfig.UPDATE_INTERVAL_MINUTES * 60_000L
+
+        /**
+         * Chu kỳ chính: chuỗi job một lần, mỗi job chạy xong đặt job kế sau [intervalMs]
+         * (JobScheduler không cho job định kỳ dưới 15 phút). Job định kỳ ≥15 phút giữ lại làm
+         * lưới an toàn nếu chuỗi bị đứt.
+         */
         fun schedule(context: Context, runNow: Boolean = false) {
             val scheduler = context.getSystemService(JobScheduler::class.java) ?: return
             val component = ComponentName(context, AutoUpdateJobService::class.java)
-            val intervalMs = BuildConfig.UPDATE_INTERVAL_MINUTES * 60_000L
+            val periodMs = maxOf(intervalMs, JobInfo.getMinPeriodMillis())
 
             val existing = scheduler.getPendingJob(PERIODIC_JOB_ID)
-            if (existing == null || existing.intervalMillis != intervalMs) {
+            if (existing == null || existing.intervalMillis != periodMs) {
                 scheduler.schedule(
                     JobInfo.Builder(PERIODIC_JOB_ID, component)
                         .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                        .setPeriodic(intervalMs)
+                        .setPeriodic(periodMs)
                         .setPersisted(true)
                         .build(),
                 )
-                Log.i(TAG, "scheduled periodic update check every ${BuildConfig.UPDATE_INTERVAL_MINUTES} min")
+                Log.i(TAG, "scheduled fallback periodic update check every ${periodMs / 60_000L} min")
+            }
+
+            if (scheduler.getPendingJob(NEXT_JOB_ID) == null) {
+                scheduleNext(context)
             }
 
             if (runNow) {
@@ -82,6 +96,19 @@ class AutoUpdateJobService : JobService() {
                         .build(),
                 )
             }
+        }
+
+        /** Đặt (hoặc dời) lần kiểm tra kế tiếp sau [intervalMs]. */
+        fun scheduleNext(context: Context) {
+            val scheduler = context.getSystemService(JobScheduler::class.java) ?: return
+            scheduler.schedule(
+                JobInfo.Builder(NEXT_JOB_ID, ComponentName(context, AutoUpdateJobService::class.java))
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setMinimumLatency(intervalMs)
+                    .setOverrideDeadline(intervalMs + 60_000L)
+                    .setPersisted(true)
+                    .build(),
+            )
         }
     }
 }
