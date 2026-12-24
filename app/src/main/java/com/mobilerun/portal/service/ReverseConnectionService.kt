@@ -1,5 +1,6 @@
 package com.mobilerun.portal.service
 
+import com.mobilerun.portal.genfarmer.A11yGrantHeal
 import com.mobilerun.portal.runner.RunnerManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -264,7 +265,9 @@ class ReverseConnectionService : Service(), RunnerManager.Host {
         val method = req.optString("method", "")
         val normalized = method.removePrefix("/action/").removePrefix("action.").removePrefix("/")
         val params = req.optJSONObject("params") ?: JSONObject()
+        // Kịch bản chạy ngay trên máy: chữa trợ năng tại chỗ rồi làm tiếp bước này (luồng của bộ chạy, được phép chờ).
         val dispatcher = resolveActionDispatcher(normalized)
+            ?: (if (A11yGrantHeal.ensure(this)) resolveActionDispatcher(normalized) else null)
             ?: return ApiResponse.Error("Accessibility Service not ready").toJson(id)
         return try {
             dispatcher.dispatch(method, params, origin = ActionDispatcher.Origin.WEBSOCKET_REVERSE, requestId = id)
@@ -354,6 +357,7 @@ class ReverseConnectionService : Service(), RunnerManager.Host {
                     reconnectStartedAtMs = 0L
                     ConnectionStateManager.setState(ConnectionState.CONNECTED)
                     RunnerManager.onReconnect()
+                    A11yGrantHeal.ensureAsync(this@ReverseConnectionService)
                     showReverseConnectionToastIfEnoughTimeIsPassed()
                     WebRtcManager.getExistingInstance()?.let { manager ->
                         manager.setReverseConnectionService(this@ReverseConnectionService)
@@ -743,6 +747,8 @@ class ReverseConnectionService : Service(), RunnerManager.Host {
                 val error =
                     "Accessibility Service not ready. Only stream/*, webrtc/*, screen/keepAwake/*, global, and triggers/* are available."
                 Log.e(TAG, error)
+                // Trả lỗi ngay, chữa ở nền: làm muộn lệnh chạm / gõ sau khi server hết chờ có thể gây thao tác trùng.
+                A11yGrantHeal.ensureAsync(this)
                 sendErrorResponse(client, id, error, normalizedMethod)
                 return
             }

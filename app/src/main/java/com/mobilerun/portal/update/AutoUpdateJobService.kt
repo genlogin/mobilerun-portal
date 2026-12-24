@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import com.mobilerun.portal.BuildConfig
+import com.mobilerun.portal.genfarmer.A11yGrantHeal
 
 class AutoUpdateJobService : JobService() {
 
@@ -19,6 +20,7 @@ class AutoUpdateJobService : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         worker = Thread({
             try {
+                A11yGrantHeal.ensure(applicationContext)
                 val update = UpdateChecker.checkBlocking(applicationContext)
                 if (update == null) {
                     Log.i(TAG, "no update (installed ${BuildConfig.VERSION_CODE})")
